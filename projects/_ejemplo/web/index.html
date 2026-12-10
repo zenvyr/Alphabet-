@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ejemplo Builder</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #111111;
+    color: #ffffff;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    padding: 24px;
+    text-align: center;
+  }
+  h1 { color: #ff5252; font-size: 2.2rem; }
+  p { color: #cccccc; max-width: 420px; line-height: 1.5; }
+  .card {
+    background: #1e1e1e;
+    border: 1px solid #d32f2f;
+    border-radius: 16px;
+    padding: 20px 24px;
+    width: 100%;
+    max-width: 420px;
+  }
+  button {
+    background: #d32f2f;
+    color: #ffffff;
+    border: none;
+    border-radius: 999px;
+    padding: 14px 28px;
+    font-size: 1rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  button:active { background: #9a0007; }
+  #estado { color: #ff8a80; font-size: 0.9rem; min-height: 1.2em; }
+  small { color: #888888; }
+</style>
+</head>
+<body>
+  <h1>Hola mundo</h1>
+  <p>Proyecto mínimo de ejemplo de APK Builder. Si ves esta pantalla, la
+  plantilla Capacitor compiló bien y la web se copió dentro del APK.</p>
+
+  <div class="card">
+    <p>Prueba del servicio en segundo plano (tipo <b>mp3</b>): al picar el
+    botón suena un tono y se levanta el servicio en primer plano; al
+    terminar, se baja.</p>
+    <br>
+    <button id="sonar" type="button">Sonar 3 segundos</button>
+    <br><br>
+    <div id="estado"></div>
+  </div>
+
+  <small>Ejemplo Builder · com.ejemplo.builder</small>
+
+<script>
+  var estado = document.getElementById('estado');
+  var audioCtx = null;
+
+  // El plugin BuilderAudio solo existe dentro del APK (Capacitor).
+  // En el navegador no hace nada.
+  function fgStart() {
+    var p = window.Capacitor && window.Capacitor.Plugins &&
+      window.Capacitor.Plugins.BuilderAudio;
+    if (p) { p.start(); }
+  }
+  function fgStop() {
+    var p = window.Capacitor && window.Capacitor.Plugins &&
+      window.Capacitor.Plugins.BuilderAudio;
+    if (p) { p.stop(); }
+  }
+
+  document.getElementById('sonar').addEventListener('click', function () {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    var osc = audioCtx.createOscillator();
+    var gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 440;
+    gain.gain.value = 0.2;
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    fgStart();
+    estado.textContent = 'Sonando... (servicio en primer plano activo)';
+    osc.start();
+    osc.stop(audioCtx.currentTime + 3);
+    osc.onended = function () {
+      fgStop();
+      estado.textContent = 'Listo. Servicio detenido.';
+    };
+  });
+</script>
+</body>
+</html>
