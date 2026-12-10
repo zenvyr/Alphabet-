@@ -1,0 +1,167 @@
+# Servidor de compilacion de APK Builder.
+#
+# Compila un proyecto (carpeta web + builder-config.json) dentro de la
+# plantilla Capacitor de template/ y publica el APK como artefacto y como
+# Release, para descargarlo sin usar la API de Actions.
+#
+# Disparos:
+#   - Manual (Actions -> Compilar APK -> Run workflow): elige el proyecto.
+#   - Push a projects/**: compila cada proyecto que cambio en ese push.
+#
+# El APK sale en debug (sin firmar): se instala en Android activando
+# "instalar apps desconocidas". Para publicar en Play Store habria que
+# firmar el APK (release + keystore), cosa que este workflow NO hace.
+name: Compilar APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: "Nombre del proyecto (carpeta en projects/)"
+        required: true
+        default: "_ejemplo"
+  push:
+    paths:
+      - "projects/**"
+
+permissions:
+  contents: write # necesario para crear el Release con el APK
+
+jobs:
+  # ------------------------------------------------------------------
+  # Detecta que proyectos hay que compilar y los pasa como matriz.
+  # ------------------------------------------------------------------
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      projects: ${{ steps.set.outputs.projects }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: set
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            PROJECTS='["${{ inputs.project }}"]'
+          else
+            # Proyectos tocados por el push (carpetas directas bajo projects/).
+            # Si no se puede calcular el diff (primer push), se compilan todos.
+            CHANGED=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" -- projects/ 2>/dev/null \
+              | cut -d/ -f2 | sort -u || true)
+            if [ -z "$CHANGED" ]; then
+              CHANGED=$(ls -1 projects/ | grep -v '^_ejemplo$' || true)
+            fi
+            PROJECTS=$(printf '%s\n' "$CHANGED" | grep -v '^$' | jq -R -s -c 'split("\n") | map(select(length > 0))')
+            if [ "$PROJECTS" = "[]" ]; then
+              PROJECTS='["_ejemplo"]'
+            fi
+          fi
+          echo "projects=$PROJECTS" >> "$GITHUB_OUTPUT"
+          echo "Proyectos a compilar: $PROJECTS"
+
+  # ------------------------------------------------------------------
+  # Compila un proyecto.
+  # ------------------------------------------------------------------
+  build:
+    needs: detect
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.detect.outputs.projects) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar plataforma y build-tools (SDK 35)
+        run: |
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          yes | sdkmanager --licenses || true
+
+      - name: Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Validar proyecto
+        run: |
+          test -d "projects/${{ matrix.project }}" \
+            || { echo "No existe projects/${{ matrix.project }}"; exit 1; }
+          test -f "projects/${{ matrix.project }}/builder-config.json" \
+            || { echo "Falta builder-config.json en projects/${{ matrix.project }}"; exit 1; }
+          python3 -m json.tool "projects/${{ matrix.project }}/builder-config.json" > /dev/null \
+            || { echo "builder-config.json no es JSON valido"; exit 1; }
+          echo "Proyecto ${{ matrix.project }} OK"
+
+      - name: Copiar web del proyecto a la plantilla
+        run: |
+          rm -rf template/www
+          if [ -d "projects/${{ matrix.project }}/web" ]; then
+            cp -r "projects/${{ matrix.project }}/web" template/www
+          else
+            # Proyecto sin carpeta web/: todos los archivos menos la config
+            mkdir template/www
+            for f in "projects/${{ matrix.project }}"/*; do
+              [ "$(basename "$f")" = "builder-config.json" ] && continue
+              cp -r "$f" template/www/
+            done
+          fi
+          test -f template/www/index.html \
+            || { echo "El proyecto no trae index.html en la raiz de la web"; exit 1; }
+          ls template/www
+
+      - name: Instalar dependencias Capacitor
+        working-directory: template
+        run: npm ci
+
+      - name: Sincronizar web con el proyecto Android
+        working-directory: template
+        run: npx cap sync android
+
+      - name: Aplicar builder-config.json
+        run: |
+          python3 scripts/apply_config.py \
+            --config "projects/${{ matrix.project }}/builder-config.json" \
+            --root template
+
+      - name: Compilar APK (debug)
+        working-directory: template/android
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Preparar APK
+        run: |
+          APK="template/android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK" || { echo "No se genero el APK"; exit 1; }
+          cp "$APK" "${{ matrix.project }}.apk"
+          ls -lh "${{ matrix.project }}.apk"
+
+      - name: Subir APK como artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.project }}
+          path: ${{ matrix.project }}.apk
+          if-no-files-found: error
+
+      - name: Publicar APK en un Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ matrix.project }}-${{ github.run_number }}
+          name: "APK: ${{ matrix.project }} (build ${{ github.run_number }})"
+          body: |
+            APK compilado por GitHub Actions desde `projects/${{ matrix.project }}/`.
+            Compilacion debug (sin firmar): para instalarlo en Android hay que
+            activar "instalar apps desconocidas".
+          files: ${{ matrix.project }}.apk
