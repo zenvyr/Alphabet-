@@ -1,0 +1,9 @@
+# Generados por la compilacion / instalacion local (no se suben)
+node_modules/
+template/android/build/
+template/android/app/build/
+template/android/.gradle/
+template/android/local.properties
+template/www/
+template/builder-config-applied.json
+*.apk
